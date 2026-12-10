@@ -34,7 +34,7 @@ jobs:
         folder: docs/dist/client
         force: true
         commit-message: website deploy
-        repository-name: EralChen/vunk-shared
+        repository-name: Geosophon/vunk-shared
 
     - name: Cleanup
       run: rm -rf docs/dist
