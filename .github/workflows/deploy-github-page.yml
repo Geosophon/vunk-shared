@@ -4,13 +4,24 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch:
+
+# 走 GitHub 官方 Pages 流程，用内置 GITHUB_TOKEN 部署，
+# 不再依赖 PAT 类 secret（原 PATC_TOKEN 已失效）
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-
     - uses: actions/checkout@v4
 
     # lockfile 是 pnpm 9 生成的；用最新版 pnpm 会因为依赖构建脚本被忽略而报
@@ -27,22 +38,24 @@ jobs:
     - name: Install dependencies
       run: pnpm install
 
-    - name: Build
-      run: npm run docs:build
+    - name: Build docs
+      run: pnpm run docs:build
       timeout-minutes: 30
       env:
         NODE_OPTIONS: --max-old-space-size=8192
 
-    - name: Deploy
-      uses: JamesIves/github-pages-deploy-action@v4.3.4
+    - uses: actions/configure-pages@v5
+
+    - uses: actions/upload-pages-artifact@v3
       with:
-        token: ${{ secrets.PATC_TOKEN }}
-        branch: gh-pages
-        folder: docs/dist/client
-        force: true
-        commit-message: website deploy
-        repository-name: Geosophon/vunk-shared
+        path: docs/dist/client
 
-    - name: Cleanup
-      run: rm -rf docs/dist
-
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4
