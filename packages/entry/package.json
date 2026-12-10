@@ -1,6 +1,6 @@
 {
   "name": "@vunk/shared",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "description": "包罗万象的 JS/TS 工具库，按用途拆成 24 个包（string、object、array、fetch、vite、vike、gis、markdown 等）",
   "author": "EralChen",
   "license": "MIT",
