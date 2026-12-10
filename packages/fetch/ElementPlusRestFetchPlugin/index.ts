@@ -1,5 +1,5 @@
 import type { AnyFunc, NormalObject, ReturnVoid } from '@vunk/shared'
-import type { LoadingOptions } from 'element-plus'
+import type { LoadingOptions, MessageHandler, MessageOptions, MessageType } from 'element-plus'
 import type { Ref } from 'vue'
 import type { RestFetch, RestFetchMiddleware } from '../RestFetch'
 import { isPlainObject } from '@vunk-shared/object'
@@ -8,17 +8,33 @@ import { ElLoading, ElMessage } from 'element-plus'
 import { throttle } from 'lodash-es'
 import { isRef } from 'vue'
 
-export const defaultOnerror = throttle((err) => {
-  let message = '系统错误'
-  if (err instanceof Error) {
-    if (
-      err.name === 'AbortError'
-      && err.message.includes('user')
-    ) {
-      return
-    }
+/**
+ * 提示构造结果：
+ * - `string` → 直接作为 message
+ * - `ElMessageOptions` → 作为 options 合并
+ * - `false` → 这条不弹
+ */
+export type MessageBuildResult = string | ElMessageOptions | false
 
-    const local = {
+/**
+ * 内部所有 ElMessage 调用的选项，额外支持 `max`
+ */
+export interface ElMessageOptions extends MessageOptions {
+  /**
+   * 同一时刻最多保留的提示条数，超出时关掉最早的一条
+   * @default 0 不限制
+   */
+  max?: number
+}
+
+/**
+ * 从错误事件里提取文案
+ */
+export function resolveErrorMessage (err: ErrorEvent): string {
+  let message = '系统错误'
+
+  if (err instanceof Error) {
+    const local: NormalObject = {
       'Failed to fetch': '请求失败',
       'The user aborted a request.': '请求被终止',
     }
@@ -28,13 +44,32 @@ export const defaultOnerror = throttle((err) => {
   if (typeof err === 'string') {
     message = err
   }
+
   if (isPlainObject(err)) {
     const msg = (err as NormalObject)?.msg || (err as NormalObject)?.message
     msg && (message = msg)
   }
+
+  return message
+}
+
+/**
+ * 默认的错误提示
+ * @deprecated 插件内部已改走 `messageOptions` / `errorMessage` 通道，
+ * 保留这个导出只为不破坏已有引用
+ */
+export const defaultOnerror = throttle((err) => {
+  if (
+    err instanceof Error
+    && err.name === 'AbortError'
+    && err.message.includes('user')
+  ) {
+    return
+  }
+
   ElMessage({
     type: 'error',
-    message,
+    message: resolveErrorMessage(err),
   })
 }, 500, { trailing: false })
 
@@ -47,12 +82,126 @@ export const defaultCustomOk: AnyFunc = (res) => {
   return res.code === 200 || res.status === 10001
 }
 
+/**
+ * 把插件级 messageOptions 和单条提示的构造结果合并成一次发射
+ */
+function createEmit (pluginOptions?: ElementPlusRestFetchPluginOptions) {
+  const { messageOptions = {}, showMessage } = pluginOptions || {}
+  const { max = 0, ...restOptions } = messageOptions
+
+  /** 已弹出的提示，用来兜住 max 上限 */
+  const opened: MessageHandler[] = []
+
+  function forget (handler?: MessageHandler) {
+    if (!handler) {
+      return
+    }
+
+    const index = opened.indexOf(handler)
+
+    if (index > -1) {
+      opened.splice(index, 1)
+    }
+  }
+
+  return function emit (params: ElMessageOptions & { type: MessageType }) {
+    const { onClose, ...restParams } = params
+
+    const merged = {
+      ...restOptions,
+      ...restParams,
+    } as ElMessageOptions & { type: MessageType }
+
+    if (showMessage) {
+      showMessage(merged)
+      return
+    }
+
+    const handler = ElMessage({
+      ...merged,
+      onClose: () => {
+        forget(handler)
+        onClose?.()
+      },
+    })
+
+    if (max > 0) {
+      opened.push(handler)
+      while (opened.length > max) {
+        opened.shift()?.close()
+      }
+    }
+  }
+}
+
+function toMessageParams (built: MessageBuildResult): ElMessageOptions | false {
+  if (built === false) {
+    return false
+  }
+
+  return typeof built === 'string' ? { message: built } : built
+}
+
+/**
+ * 成功提示的构造：插件级钩子 > 单次请求的 successMessage > 后端 msg > 「请求成功」
+ */
+function resolveSuccessMessage (settings: {
+  successMessage?: (data: any) => MessageBuildResult
+  contextSuccessMessage?: boolean | string | ElMessageOptions
+  data: any
+}): ElMessageOptions | false {
+  const { successMessage, contextSuccessMessage, data } = settings
+  const fallback = data?.msg || data?.message || '请求成功'
+
+  if (successMessage) {
+    return toMessageParams(successMessage(data))
+  }
+
+  if (!contextSuccessMessage) {
+    return false
+  }
+
+  if (contextSuccessMessage === true) {
+    return { message: fallback }
+  }
+
+  return typeof contextSuccessMessage === 'string'
+    ? { message: contextSuccessMessage }
+    : contextSuccessMessage
+}
+
 export function ElementPlusRestFetchPlugin (
   restFetch: RestFetch,
   pluginOptions?: ElementPlusRestFetchPluginOptions,
 ) {
-  const pluginOnerror = pluginOptions?.onerror || defaultOnerror
   const pluginCustomOk = pluginOptions?.customOk || defaultCustomOk
+  const emit = createEmit(pluginOptions)
+
+  const errorMessage = pluginOptions?.errorMessage
+  const successMessage = pluginOptions?.successMessage
+
+  /**
+   * 默认错误提示：文案从错误事件里取，出口统一走 emit
+   */
+  const pluginOnerror = pluginOptions?.onerror || throttle((err: ErrorEvent) => {
+    if (
+      err instanceof Error
+      && err.name === 'AbortError' && err.message.includes('user')
+    ) {
+      return
+    }
+
+    const built = errorMessage
+      ? errorMessage(err)
+      : { message: resolveErrorMessage(err) }
+    const params = toMessageParams(built)
+
+    if (params === false) {
+      return
+    }
+
+    emit({ type: 'error', ...params })
+  }, 500, { trailing: false })
 
   const restFetchMiddleware: RestFetchMiddleware<ElementPlusRestFetchContext> = async (ctx, next) => {
     const { state, res } = ctx
@@ -113,13 +262,15 @@ export function ElementPlusRestFetchPlugin (
 
     await resReady.then((data) => {
       if (pluginCustomOk(data)) {
-        initOptions.successMessage && ElMessage({
-          type: 'success',
-          message:
-                typeof initOptions.successMessage === 'string'
-                  ? initOptions.successMessage
-                  : data.msg || data.message || '请求成功',
+        const built = resolveSuccessMessage({
+          successMessage,
+          contextSuccessMessage: initOptions.successMessage,
+          data,
         })
+
+        if (built !== false) {
+          emit({ type: 'success', ...built })
+        }
       }
       else {
         initOptions.error && initOptions.onerror(data)
@@ -132,6 +283,7 @@ export function ElementPlusRestFetchPlugin (
 
   restFetch.addMiddleware(restFetchMiddleware)
 }
+
 export interface ElementPlusRestFetchPluginOptions {
   /**
    * 自定义业务响应成功的条件
@@ -141,18 +293,40 @@ export interface ElementPlusRestFetchPluginOptions {
   customOk?: AnyFunc
 
   /**
-   * 自定义错误处理
-   * @default (e) => { throw e }
+   * 自定义错误处理。给了就完全接管，不再走 messageOptions / errorMessage 通道
+   * @default 内部构造错误提示后弹出
    */
   onerror?: Onerror
+
+  /**
+   * 统一透传给插件内部所有 ElMessage 调用的 options
+   * @example { showClose: true, duration: 4000, grouping: true, max: 3 }
+   */
+  messageOptions?: ElMessageOptions
+
+  /**
+   * 错误提示的构造，返回 false 表示这条不弹
+   */
+  errorMessage?: (e: ErrorEvent) => MessageBuildResult
+
+  /**
+   * 成功提示的构造，返回 false 表示这条不弹；给了它就由它决定成功时是否提示
+   */
+  successMessage?: (data: any) => MessageBuildResult
+
+  /**
+   * 完全接管提示：给了这个就不再内部调 ElMessage
+   */
+  showMessage?: (params: ElMessageOptions & { type: MessageType }) => void
 }
 
 export interface ElementPlusRestFetchContext {
 
   /**
    * 请求成功 将提示 msg
+   * 传对象时可以覆盖插件的 messageOptions
    */
-  successMessage?: boolean | string
+  successMessage?: boolean | string | ElMessageOptions
 
   /**
    * 后端有响应
