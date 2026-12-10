@@ -31,6 +31,12 @@ async function main(): Promise<void> {
 
   await destPkg()
 
+  // npm publish --dry-run 也会去 registry 校验版本是否已存在，同版本直接报
+  // "You cannot publish over the previously published versions"。
+  // dry-run 的目的只是验证打包结果，这里改成一个不会撞车的预发布号
+  if (isDryRun)
+    overrideVersionForDryRun()
+
   const args = [
     'publish',
     '--registry',
@@ -58,6 +64,17 @@ async function main(): Promise<void> {
 
   if (result.status !== 0)
     throw new Error(`npm publish 失败，退出码 ${result.status}`)
+}
+
+function overrideVersionForDryRun(): void {
+  const distPkgFile = path.resolve(distDir, './package.json')
+  const jsonObj = readJsonSync(distPkgFile) as { version: string }
+
+  jsonObj.version = `${jsonObj.version}-dryrun`
+
+  writeJsonSync(distPkgFile, jsonObj, 2)
+
+  console.log(`::notice::dry-run 版本临时改写为 ${jsonObj.version}，避免与已发布版本冲突`)
 }
 
 async function destPkg(): Promise<void> {
