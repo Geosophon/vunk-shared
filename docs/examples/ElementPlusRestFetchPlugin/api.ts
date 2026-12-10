@@ -14,6 +14,13 @@ restFetch.use(RetryRestFetchPlugin, {
 })
 restFetch.use(ElementPlusRestFetchPlugin, {
   customOk: res => res,
+  // 统一给插件内部所有提示加选项：可关闭、留时长、最多叠三条
+  messageOptions: {
+    showClose: true,
+    duration: 4000,
+    grouping: true,
+    max: 3,
+  },
 } as ElementPlusRestFetchPluginOptions)
 
 type R<T> = T
@@ -42,5 +49,19 @@ export function rPosts () {
     loading: true,
   }).catch((err) => {
     consola.log('err rPosts', err)
+  })
+}
+
+/**
+ * 404 请求，用来演示错误提示
+ */
+export function rFail () {
+  return request<Post[]>({
+    method: 'GET',
+    url: '/definitely-not-exist',
+  }, {
+    loading: true,
+  }).catch((err) => {
+    consola.log('err rFail', err)
   })
 }
