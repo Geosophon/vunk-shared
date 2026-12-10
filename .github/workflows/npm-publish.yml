@@ -35,12 +35,10 @@ jobs:
       with:
         fetch-depth: 0
 
-    # lockfile 是 pnpm 9 格式；用 pnpm 10+ 会因为依赖构建脚本被忽略报
-    # ERR_PNPM_IGNORED_BUILDS，这里固定大版本
+    # 不写死版本：pnpm/action-setup 会读 package.json 的 packageManager
+    # （两处都写反而会报 "Multiple versions of pnpm specified"）
     - name: Setup pnpm
       uses: pnpm/action-setup@v4
-      with:
-        version: 9
 
     # 不要加 registry-url：它会往 runner 的 .npmrc 写
     # //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}

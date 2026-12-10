@@ -17,6 +17,16 @@
     "run:task": "gulp -f scripts/task.ts",
     "rm:nm": "find . -name \"node_modules\" -type d -prune -exec rm -rf '{}' +"
   },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@parcel/watcher",
+      "@vaadin/vaadin-usage-statistics",
+      "core-js",
+      "esbuild",
+      "koffi",
+      "vue-demi"
+    ]
+  },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
     "@vueuse/core": "^11.3.0",
