@@ -24,11 +24,8 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    # lockfile 是 pnpm 9 生成的；用最新版 pnpm 会因为依赖构建脚本被忽略而报
-    # ERR_PNPM_IGNORED_BUILDS，这里固定大版本
+    # 版本取自 package.json 的 packageManager
     - uses: pnpm/action-setup@v4
-      with:
-        version: 9
 
     - uses: actions/setup-node@v4
       with:
