@@ -1,5 +1,5 @@
-import type { AnyFunc, NormalObject, ReturnVoid } from '@vunk/shared'
-import type { EventSourceParseCallback } from 'eventsource-parser'
+import type { AnyFunc, MakeRequired, NormalObject, ReturnVoid } from '@vunk/shared'
+import type { EventSourceMessage } from 'eventsource-parser'
 import { noop } from '@vunk-shared/function'
 import { Deferred } from '@vunk-shared/promise'
 import { createParser } from 'eventsource-parser'
@@ -13,8 +13,13 @@ export class RestFetch {
   requestThen: RestFetchConstructorOptions['requestThen']
   timeout: RestFetchConstructorOptions['timeout']
   ontimeout: RestFetchConstructorOptions['ontimeout']
+  ignoreFetchStatusError: RestFetchConstructorOptions['ignoreFetchStatusError']
 
-  protected caches: Record<string, Promise<Response>>
+  protected caches: Record<string, {
+    promise: Promise<Response>
+    timestamp: number
+  }>
+
   protected queues: Record<string, {
     promise: Promise<Response>
     abortController: AbortController
@@ -41,6 +46,7 @@ export class RestFetch {
 
     this.timeout = options.timeout
     this.ontimeout = options.ontimeout
+    this.ignoreFetchStatusError = options.ignoreFetchStatusError
 
     this.caches = {}
     this.queues = {}
@@ -54,10 +60,19 @@ export class RestFetch {
   ) {
     let readyPromise: Promise<Response>
     if (options.cache?.id) { // 如果提供缓存id 则从缓存获取promise
-      if (!this.caches[options.cache.id] || options.cache.forceUpdate) { // 如果没有缓存先赋值, 或者需要强制更新缓存
-        this.caches[options.cache.id] = this.initFetch(options, requestInit)
+      const cacheItem = this.caches[options.cache.id]
+      const isExpired = cacheItem
+        && options.cache.duration
+        && Date.now() - cacheItem.timestamp > options.cache.duration
+
+      if (!cacheItem || options.cache.forceUpdate || isExpired) {
+        // 如果没有缓存先赋值, 或者需要强制更新缓存, 或者缓存已过期(重新发起请求更新缓存)
+        this.caches[options.cache.id] = {
+          promise: this.initFetch(options, requestInit),
+          timestamp: Date.now(),
+        }
       }
-      readyPromise = this.caches[options.cache.id]
+      readyPromise = this.caches[options.cache.id].promise
       // https://github.com/whatwg/fetch/issues/196
       // res.json() 会消耗流数据 需要clone以便重用
         .then(res => res.clone())
@@ -88,18 +103,9 @@ export class RestFetch {
       },
       state: state ?? {},
       body: undefined,
-    }
+    } as RestFetchMiddlewareContext<NormalObject>
 
-    // 定义 next 函数
-    const next = async (index = 0) => {
-      if (index >= this.middlewareQueue.length)
-        return
-      // 获取下一个中间件
-      const middleware = this.middlewareQueue[index]
-      await middleware(middlewareCtx, () => next(index + 1))
-    }
-
-    const middlewarePromise = next()
+    const middlewarePromise = this.middlewareRun(middlewareCtx)
 
     this.response(
       middlewareCtx.req.requestOptions,
@@ -110,10 +116,15 @@ export class RestFetch {
         middlewareCtx.body = res
         return res
       })
-      .then(
-        responseDef.resolve,
-        responseDef.reject,
-      )
+      .then(responseDef.resolve, (err) => {
+        middlewareCtx.res.reason = err
+        if (this.ignoreFetchStatusError) {
+          responseDef.resolve(err)
+        }
+        else {
+          responseDef.reject(err)
+        }
+      })
 
     return responseDef
       .promise
@@ -184,45 +195,188 @@ export class RestFetch {
   async reader (
     readerOpts: {
       url: string
-      onmessage: EventSourceParseCallback
+      onmessage: RestFetchReaderOnmessage
       abortController?: AbortController
+      returnResponse?: boolean
     },
     requestOptions?: Partial<RestFetchRequestOptions>,
     requestInit?: RequestInit,
   ) {
     const onmessage = readerOpts.onmessage ?? noop
 
-    const reader: ReadableStreamDefaultReader<Uint8Array> = await this.response({
+    const res: Response = await this.response({
       url: readerOpts.url,
       method: 'POST',
-      responseThen: res => res.body?.getReader(),
+      responseThen: res => res,
       abortController: readerOpts.abortController,
       ...requestOptions,
     }, requestInit)
+
+    const cloneRes = readerOpts.returnResponse
+      ? res.clone()
+      : res
+
+    const reader = res.body?.getReader()
+
+    if (!reader) {
+      return cloneRes
+    }
+
     const decoder = new TextDecoder('utf-8')
-    const parser = createParser(onmessage)
-    if (!reader)
-      return
+    const parser = createParser({
+      onEvent: onmessage,
+    })
+
     while (true) {
       const { done, value } = await reader.read()
       if (done)
         break
-      parser.feed(decoder.decode(value))
+      parser.feed(decoder.decode(value, {
+        stream: true,
+      }))
     }
+
+    return cloneRes
+  }
+
+  async resolve (
+    options: RestFetchRequestOptions,
+    state?: NormalObject,
+  ) {
+    const body = {}
+    const responseDef = new Deferred<any>()
+    const when = () => responseDef.promise
+
+    const middlewareCtx = {
+      req: {
+        requestOptions: options,
+      },
+      res: {
+        when,
+        response: new Response('{}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      },
+      state: state ?? {
+        error: false,
+      },
+      body,
+    } as RestFetchMiddlewareContext<NormalObject>
+
+    const middlewarePromise = this.middlewareRun(middlewareCtx)
+
+    const requestInitPromise = this.resolveRequestInit(middlewareCtx.req.requestOptions)
+
+    requestInitPromise.then(() => responseDef.resolve(body))
+
+    return responseDef
+      .promise
+      .then(() => middlewarePromise)
+      .then(() => requestInitPromise)
   }
 
   private async initFetch (
     options: RestFetchRequestOptions,
     init?: RequestInit,
   ): Promise<Response> {
+    const [input, { abortController, timeout, ontimeout, queue }, config] = await this.resolveRequestInit(options)
+
+    const fetchFn = () => {
+      const p = fetch(input, {
+        ...config,
+        ...init,
+      }).then((res) => {
+        if (!res.ok)
+          return Promise.reject(res)
+        return res
+      })
+
+      /* 超时处理2 */
+      if (!timeout)
+        return p
+
+      const timeoutId = window.setTimeout(() => {
+        abortController?.abort()
+        ontimeout?.(config)
+      }, timeout)
+
+      p.finally(() => {
+        window.clearTimeout(timeoutId)
+      })
+      /* 超时处理2 end */
+
+      return p
+    }
+
+    let fetchPromise: Promise<Response> | undefined
+
+    /* 设置队列 */
+    if (
+      (!queue?.id)
+      || queue.leave
+    ) {
+      fetchPromise = fetchFn()
+      return fetchPromise
+    }
+    if (!this.queues[queue.id]) {
+      this.queues[queue.id] = []
+    }
+    if (queue.mode === 'parallel') {
+      fetchPromise = fetchFn()
+      // 并行模式, 直接push
+      this.queues[queue.id].push({
+        promise: fetchPromise,
+        abortController,
+      })
+    }
+    else if (queue.mode === 'wait') {
+      // 等待其他请求完成
+      const promises = this.queues[queue.id].map(({ promise }) => promise)
+      // 所有请求完成，无论成功失败
+      const others = Promise.allSettled(promises)
+
+      fetchPromise = others.then(() => {
+        return fetchFn()
+      })
+      // 清空之前队列，只保留当前请求
+      this.queues[queue.id] = [
+        {
+          promise: fetchPromise,
+          abortController,
+        },
+      ]
+    }
+    else {
+      // 取消其他请求
+      this.queues[queue.id].forEach(({ abortController }) => {
+        abortController?.abort()
+      })
+      fetchPromise = fetchFn()
+
+      this.queues[queue.id] = [{
+        promise: fetchPromise,
+        abortController,
+      }]
+    }
+    /* 设置队列 end */
+
+    return fetchPromise ?? fetchFn()
+  }
+
+  private async resolveRequestInit (options: RestFetchRequestOptions): Promise<[
+    string,
+    MakeRequired<RestFetchRequestOptions, 'abortController'>,
+    RequestInit,
+  ]> {
     /* 超时处理 */
     let abortController = options.abortController
     if (!abortController) {
       abortController = new AbortController()
     }
     const timeout = options.timeout ?? this.timeout
+    const ontimeout = options.ontimeout ?? this.ontimeout
     /* 超时处理 end */
-
     const headers = new Headers()
 
     // 初始化init参数
@@ -231,7 +385,6 @@ export class RestFetch {
       headers,
       signal: abortController?.signal,
     }
-
     const postContentType = options.contentType || 'application/json'
 
     if (options.method !== 'GET') {
@@ -271,7 +424,6 @@ export class RestFetch {
         headers.set(key, options.headers?.[key])
       })
     }
-
     // 将params 参数拼接到url
     let params = ''
     if (options.params) {
@@ -281,6 +433,7 @@ export class RestFetch {
 
     // 请求拦截
     const setRequestInit = options.setRequestInit ?? this.setRequestInit
+
     if (this.presetRequestInit) {
       config = this.presetRequestInit(config)
     }
@@ -289,85 +442,30 @@ export class RestFetch {
       config = setRequestInit(config)
     }
 
-    const fetchFn = () => {
-      const p = fetch(input, {
-        ...config,
-        ...init,
-      }).then((res) => {
-        if (!res.ok)
-          return Promise.reject(res)
-        return res
-      })
-
-      /* 超时处理2 */
-      if (!timeout)
-        return p
-      const ontimeout = options.ontimeout ?? this.ontimeout
-      const timeoutId = window.setTimeout(() => {
-        abortController?.abort()
-        ontimeout?.(config)
-      }, timeout)
-      p.finally(() => {
-        window.clearTimeout(timeoutId)
-      })
-      /* 超时处理2 end */
-
-      return p
-    }
-
-    let fetchPromise: Promise<Response> | undefined
-
-    /* 设置队列 */
-    if (
-      (!options.queue?.id)
-      || options.queue.leave
-    ) {
-      fetchPromise = fetchFn()
-      return fetchPromise
-    }
-    if (!this.queues[options.queue.id]) {
-      this.queues[options.queue.id] = []
-    }
-    if (options.queue.mode === 'parallel') {
-      fetchPromise = fetchFn()
-      // 并行模式, 直接push
-      this.queues[options.queue.id].push({
-        promise: fetchPromise,
+    return [
+      input,
+      {
+        ...options,
+        timeout,
+        setRequestInit,
         abortController,
-      })
-    }
-    else if (options.queue.mode === 'wait') {
-      // 等待其他请求完成
-      const promises = this.queues[options.queue.id].map(({ promise }) => promise)
-      // 所有请求完成，无论成功失败
-      const others = Promise.allSettled(promises)
+        ontimeout,
+      },
+      config,
+    ] as const
+  }
 
-      fetchPromise = others.then(() => {
-        return fetchFn()
-      })
-      // 清空之前队列，只保留当前请求
-      this.queues[options.queue.id] = [
-        {
-          promise: fetchPromise,
-          abortController,
-        },
-      ]
+  private async middlewareRun (
+    middlewareCtx: RestFetchMiddlewareContext,
+  ) {
+    const next = async (index = 0) => {
+      if (index >= this.middlewareQueue.length)
+        return
+      // 获取下一个中间件
+      const middleware = this.middlewareQueue[index]
+      await middleware(middlewareCtx, () => next(index + 1))
     }
-    else {
-      // 取消其他请求
-      this.queues[options.queue.id].forEach(({ abortController }) => {
-        abortController?.abort()
-      })
-      fetchPromise = fetchFn()
-
-      this.queues[options.queue.id] = [{
-        promise: fetchPromise,
-        abortController,
-      }]
-    }
-    /* 设置队列 end */
-
-    return fetchPromise ?? fetchFn()
+    return next()
   }
 
   addMiddleware (fn: RestFetchMiddleware) {
@@ -407,6 +505,11 @@ export interface RestFetchMiddlewareContext<S = NormalObject> {
      * this.response 返回值
      */
     response?: any
+
+    /**
+     * 请求失败
+     */
+    reason?: any
 
     /**
      * 返回 respose Promise
@@ -467,6 +570,11 @@ export interface RestFetchConstructorOptions {
    * 超时回调
    */
   ontimeout?: (config: RequestInit) => ReturnVoid
+
+  /**
+   * 跳过 fetch 状态码错误，不抛出异常 可在中间件中处理
+   */
+  ignoreFetchStatusError?: boolean
 
 }
 
@@ -554,6 +662,13 @@ export interface RestFetchRequestOptions {
      * 是否强制更新
      */
     forceUpdate?: boolean
+
+    /**
+     * 缓存时长
+     * 单位 ms
+     * 超过该时长后，缓存视为过期，下次请求会重新发起请求并更新缓存
+     */
+    duration?: number
   }
 
   /**
@@ -602,4 +717,4 @@ export interface RestFetchRequest {
   ): Promise<any>
 }
 
-export type RestFetchReaderOnmessage = EventSourceParseCallback
+export type RestFetchReaderOnmessage = (event: EventSourceMessage) => void

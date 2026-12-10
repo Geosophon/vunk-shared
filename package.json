@@ -1,4 +1,5 @@
 {
+  "packageManager": "pnpm@11.7.0",
   "scripts": {
     "dev": "pnpm run -C docs dev",
     "build": "gulp -f scripts/build/index.ts",
@@ -8,13 +9,15 @@
     "lint": "eslint --fix app/**/*.{ts,tsx,vue}",
     "stub": "pnpm run -r --parallel stub",
     "postinstall": "pnpm stub",
-    "publish": "gulp -f scripts/publish.ts",
+    "publish": "tsx scripts/publish.ts",
+    "publish:check": "tsx scripts/check-version.ts",
     "docker:publish": "gulp -f scripts/docker/publish.ts",
     "cc": "gulp -f scripts/create/component/index.ts",
     "ccd": "gulp -f scripts/create/component-docs/index.ts",
     "run:task": "gulp -f scripts/task.ts",
     "rm:nm": "find . -name \"node_modules\" -type d -prune -exec rm -rf '{}' +"
   },
+
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
     "@vueuse/core": "^11.3.0",
@@ -64,6 +67,7 @@
     "sass": "^1.81.0",
     "sucrase": "^3.35.0",
     "tsx": "^4.19.2",
+    "typescript": "^5.8.3",
     "unbuild": "^3.3.1",
     "unocss": "latest",
     "vike": "0.4.228",
