@@ -3,7 +3,7 @@
 一个包罗万象的 JS 工具库
 
 
-在线文档 https://eralchen.github.io/vunk-shared
+在线文档 https://geosophon.github.io/vunk-shared
 
 
 ## 安装
@@ -36,7 +36,7 @@ setTimeout(() => {
 
 对于每个函数的用法，请参考单个函数对应的文档。如:
 
-[genDtsFiles](https://eralchen.github.io/vunk-shared/zh-CN/component/build/morph/genDtsFiles)
+[genDtsFiles](https://geosophon.github.io/vunk-shared/zh-CN/component/build/morph/genDtsFiles)
 
-[toNestedTree](https://eralchen.github.io/vunk-shared/zh-CN/component/data/tree/toNestedTree)
+[toNestedTree](https://geosophon.github.io/vunk-shared/zh-CN/component/data/tree/toNestedTree)
 

@@ -1,10 +1,29 @@
 {
   "name": "@vunk/shared",
   "version": "0.9.5",
-  "description": "",
-  "author": "",
+  "description": "包罗万象的 JS/TS 工具库，按用途拆成 24 个包（string、object、array、fetch、vite、vike、gis、markdown 等）",
+  "author": "EralChen",
   "license": "MIT",
-  "keywords": [],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Geosophon/vunk-shared.git"
+  },
+  "homepage": "https://geosophon.github.io/vunk-shared/",
+  "bugs": {
+    "url": "https://github.com/Geosophon/vunk-shared/issues"
+  },
+  "keywords": [
+    "javascript",
+    "typescript",
+    "utils",
+    "toolkit",
+    "monorepo",
+    "gis",
+    "markdown",
+    "vite",
+    "vike",
+    "vue3"
+  ],
   "main": "index.ts",
   "scripts": {
     "build": "gulp -f gulpfile.ts"
