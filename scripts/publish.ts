@@ -49,7 +49,7 @@ async function main(): Promise<void> {
     args.push('--provenance')
 
   if (isDryRun)
-    args.push('--dry-run')
+    args.push('--dry-run', '--tag', 'dryrun')
 
   // 用 spawnSync 自己收退出码：npm publish 会因为版本低于 registry 上的 latest
   // 之类的理由拒绝，这种情况绝不能让流水线报成功
