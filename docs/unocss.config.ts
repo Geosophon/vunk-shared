@@ -4,7 +4,7 @@ import { createUnocssSettings } from '@vunk-shared/vite/unocss'
 
 /**
  * @link
- * https://eralchen.github.io/vunk-shared/zh-CN/component/vite/unocss/createUnocssSettings
+ * https://geosophon.github.io/vunk-shared/zh-CN/component/vite/unocss/createUnocssSettings
  */
 const settings = createUnocssSettings({
   presetFlexPrefix: 'sk',
